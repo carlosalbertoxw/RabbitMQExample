@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prueba de humo: ejecuta los 6 ejemplos contra un RabbitMQ en marcha y comprueba su salida.
+# Prueba de humo: ejecuta los 7 ejemplos contra un RabbitMQ en marcha y comprueba su salida.
 #
 # Uso (desde cualquier carpeta, con RabbitMQ levantado):
 #   docker compose up -d --wait
@@ -11,7 +11,8 @@ LOGS="$(mktemp -d)"
 PIDS=()
 
 cleanup() {
-  for pid in "${PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
+  # "jobs -p" añade el proceso que alimenta al cliente RPC en la prueba de reinicio.
+  for pid in "${PIDS[@]}" $(jobs -p); do kill "$pid" 2>/dev/null || true; done
   wait 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -74,13 +75,17 @@ wait_for hello-consumer "Recibido: \"hola-smoke-test\""
 
 echo "== 02-WorkQueues"
 start worker-a 02-WorkQueues/Consumer
+WORKER_A_PID=$LAST_PID
 start worker-b 02-WorkQueues/Consumer
+WORKER_B_PID=$LAST_PID
 wait_for worker-a "Esperando tareas"
 wait_for worker-b "Esperando tareas"
 run 02-WorkQueues/Producer 4 > "$LOGS/work-producer.log"
 # Con prefetch 1, ambos workers reciben trabajo.
 wait_for worker-a "Terminada" 30
 wait_for worker-b "Terminada" 30
+# Se detienen para que las tareas de la prueba de reinicio se queden en la cola.
+kill "$WORKER_A_PID" "$WORKER_B_PID"
 
 echo "== 03-PublishSubscribe"
 start subscriber-a 03-PublishSubscribe/Consumer A
@@ -98,6 +103,11 @@ run 04-Topics/Producer pagos.info "no-debe-llegar" > "$LOGS/topics-producer-1.lo
 run 04-Topics/Producer pagos.error "si-debe-llegar" > "$LOGS/topics-producer-2.log"
 wait_for errors-only "[pagos.error]: \"si-debe-llegar\""
 assert_absent errors-only "no-debe-llegar"
+# Una routing key mal formada no se publica y termina con código 1.
+if run 04-Topics/Producer pagos..error "clave-invalida" > "$LOGS/topics-producer-3.log"; then
+  echo "FALLO [topics-producer-3] terminó con código 0 y debía ser 1"
+  exit 1
+fi
 
 echo "== 05-Rpc"
 start rpc-server 05-Rpc/Consumer
@@ -125,5 +135,47 @@ if [[ "$(uname -s)" == Linux || "$(uname -s)" == Darwin ]]; then
   kill -TERM "$RELIABLE_PID"
   wait_for reliable-consumer "Apagado completo" 30
 fi
+
+echo "== 07-SaveWithReply"
+# Base de datos nueva en cada ejecución, para que el inventario inicial sea siempre el mismo.
+export ORDERS_DB="$LOGS/orders.db"
+start save-consumer 07-SaveWithReply/Consumer --lose-first-reply
+wait_for save-consumer "Esperando pedidos"
+# El Producer debe terminar con código 1, porque hay pedidos que no se pueden guardar.
+if run 07-SaveWithReply/Producer teclado:1 monitor:999 impresora:1 > "$LOGS/save-producer-1.log"; then
+  echo "FALLO [save-producer-1] terminó con código 0 y debía ser 1"
+  exit 1
+fi
+wait_for save-producer-1 "teclado x1 -> GUARDADO: ya estaba guardado"  # se perdió la respuesta y reintentó
+wait_for save-producer-1 "monitor x999 -> NO GUARDADO: no hay inventario"
+wait_for save-producer-1 "impresora x1 -> NO GUARDADO"
+# Quedan 9 teclados: si el reintento hubiera descontado dos veces, o el rollback fallara, estos pedidos no entrarían.
+run 07-SaveWithReply/Producer teclado:9 monitor:2 > "$LOGS/save-producer-2.log"
+wait_for save-producer-2 "teclado x9 -> GUARDADO: pedido registrado"
+wait_for save-producer-2 "monitor x2 -> GUARDADO: pedido registrado"
+
+echo "== Reinicio de RabbitMQ"
+# Cliente RPC interactivo que envía 97, espera al reinicio y luego insiste con 89 hasta tener respuesta:
+# comprueba que se reconecta y que la cola de respuestas sigue sirviendo. Le responde el rpc-server de arriba.
+rpc_input() {
+  echo 97
+  while [[ ! -f "$LOGS/reiniciado" ]]; do sleep 0.5; done
+  for ((n = 0; n < 15; n++)); do
+    echo 89
+    sleep 2
+    if grep -qF "89 = 89" "$LOGS/rpc-reconnect.log"; then break; fi
+  done
+}
+touch "$LOGS/rpc-reconnect.log"
+rpc_input | dotnet "$(dll 05-Rpc/Producer)" > "$LOGS/rpc-reconnect.log" 2>&1 &
+PIDS+=("$!")
+wait_for rpc-reconnect "97 = 97"
+run 02-WorkQueues/Producer 1 > "$LOGS/work-producer-2.log"
+docker compose restart rabbitmq
+docker compose up -d --wait
+touch "$LOGS/reiniciado"
+start worker-c 02-WorkQueues/Consumer
+wait_for worker-c "Terminada: \"Tarea 1"   # la tarea persistente sobrevivió al reinicio
+wait_for rpc-reconnect "89 = 89" 60
 
 echo "== Todos los ejemplos funcionan"

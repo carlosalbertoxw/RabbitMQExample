@@ -99,15 +99,17 @@ internal sealed class OrderProcessor(
         {
             // Error inesperado (p. ej. se cayó la conexión a mitad del proceso). Se devuelve el mensaje a la cola;
             // si vuelve a fallar una y otra vez, x-delivery-limit acaba enviándolo a "orders.dead".
+            // Tiene que ser reject y no nack: desde RabbitMQ 4.3, reencolar con nack no cuenta para ese límite
+            // y el mensaje se reintentaría para siempre.
             logger.LogError(ex, "Error inesperado con la entrega {DeliveryTag}; se reencola", ea.DeliveryTag);
             try
             {
-                await channel.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: true);
+                await channel.BasicRejectAsync(ea.DeliveryTag, requeue: true);
             }
             catch (Exception nackError)
             {
                 // Si el canal ya se cerró, RabbitMQ reencola el mensaje por su cuenta.
-                logger.LogDebug(nackError, "No se pudo hacer nack");
+                logger.LogDebug(nackError, "No se pudo hacer reject");
             }
         }
         finally

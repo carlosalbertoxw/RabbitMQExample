@@ -4,10 +4,11 @@ Un flujo de pedidos diseñado para **no perder mensajes ni procesarlos dos veces
 
 ```
 Producer ──► exchange "orders" ──(order.created)──► cola "orders" (quorum) ──► Consumer
-                  ▲                                      │
-                  │ al vencer el TTL (5 s)               │ nack / límite de entregas
-                  │                                      ▼
-            cola "orders.retry" ◄── error pasajero ── cola "orders.dead"
+                  ▲                                       │                       │
+                  │                  nack / límite de     ▼                       │ error pasajero:
+                  │ al vencer        entregas     cola "orders.dead"              │ publica una copia
+                  │ el TTL (5 s)                                                  │
+                  └─────────────── cola "orders.retry" ◄──────────────────────────┘
 ```
 
 ## Ejecutar
@@ -49,7 +50,8 @@ Algunos pedidos traen casos especiales a propósito para recorrer cada camino:
 - **Idempotencia**: RabbitMQ garantiza entrega *al menos una vez*, así que un mensaje puede llegar repetido (por ejemplo, si se cae la conexión justo después de procesarlo y antes del ack). El Consumer recuerda los `MessageId` ya procesados y confirma los duplicados sin volver a cobrar. Aquí se guardan en memoria; en producción irían en la misma base de datos que el resultado del procesamiento.
 - **Reintentos diferidos**: ante un error pasajero, el Consumer publica una copia en `orders.retry` con la cabecera `x-retry-count` y hace ack del original. Esa cola no tiene consumidores: el mensaje espera 5 s (`x-message-ttl`) y RabbitMQ lo devuelve a `orders` (`x-dead-letter-exchange`). A diferencia de reencolar de inmediato, esto da tiempo a que el servicio externo se recupere.
 - **Cola de mensajes muertos**: los mensajes inválidos o que agotaron sus reintentos se rechazan con `BasicNackAsync(requeue: false)` y la cola los envía a `orders.dead`, donde quedan para revisarlos. RabbitMQ les agrega la cabecera `x-death` con el motivo.
-- **Límite de entregas** (`x-delivery-limit: 5`): si un mensaje hace caer al Consumer una y otra vez, la cola quorum deja de reentregarlo y lo manda a `orders.dead` en lugar de bloquear el procesamiento para siempre.
+- **Límite de entregas** (`x-delivery-limit: 5`): si un mensaje hace caer al Consumer una y otra vez, la cola quorum deja de reentregarlo y lo manda a `orders.dead` en lugar de bloquear el procesamiento para siempre. Ante un error inesperado, el Consumer devuelve el mensaje con `BasicRejectAsync(requeue: true)`: desde RabbitMQ 4.3, reencolar con `BasicNackAsync` no cuenta para este límite.
+- **Paso seguro entre colas** (`x-dead-letter-strategy: at-least-once`): un mensaje que va a `orders.dead` o que vuelve de `orders.retry` no sale de su cola hasta que la otra confirma que lo guardó. Por defecto se podría perder si el broker cae justo entonces.
 
 ### Operar como un servicio (ambos)
 

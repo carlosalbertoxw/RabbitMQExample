@@ -23,6 +23,10 @@
     <Project Path="06-ReliableMessaging/Producer/ReliableMessaging.Producer.csproj" />
     <Project Path="06-ReliableMessaging/Consumer/ReliableMessaging.Consumer.csproj" />
   </Folder>
+  <Folder Name="/07-SaveWithReply/">
+    <Project Path="07-SaveWithReply/Producer/SaveWithReply.Producer.csproj" />
+    <Project Path="07-SaveWithReply/Consumer/SaveWithReply.Consumer.csproj" />
+  </Folder>
   <Folder Name="/Solution Items/">
     <File Path=".editorconfig" />
     <File Path="docker-compose.yml" />

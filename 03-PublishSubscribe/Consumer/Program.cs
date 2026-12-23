@@ -1,7 +1,6 @@
 using System.Text;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
-using RabbitMQ.Client.Exceptions;
 
 // Uso: dotnet run -- [nombre del suscriptor]
 const string ExchangeName = "notifications";
@@ -19,7 +18,7 @@ var factory = new ConnectionFactory
 
 Console.WriteLine($"[{name}] Conectando a RabbitMQ en {factory.HostName}:{factory.Port} ...");
 
-await using var connection = await ConnectWithRetryAsync(factory, name);
+await using var connection = await factory.CreateConnectionAsync();
 await using var channel = await connection.CreateChannelAsync();
 
 await channel.ExchangeDeclareAsync(exchange: ExchangeName, type: ExchangeType.Fanout, durable: true, autoDelete: false);
@@ -51,23 +50,3 @@ Console.CancelKeyPress += (_, e) =>
 await exit.Task;
 
 Console.WriteLine($"[{name}] Fin.");
-
-// RabbitMQ puede tardar unos segundos en estar listo tras "docker compose up",
-// así que reintentamos con espera exponencial (1, 2, 4, 8 y 16 s) antes de rendirnos.
-// Un usuario o contraseña incorrectos no se arreglan esperando, así que ese error no se reintenta.
-static async Task<IConnection> ConnectWithRetryAsync(ConnectionFactory factory, string name, int attempts = 6)
-{
-    for (var i = 1; ; i++)
-    {
-        try
-        {
-            return await factory.CreateConnectionAsync();
-        }
-        catch (BrokerUnreachableException ex) when (i < attempts && ex.InnerException is not AuthenticationFailureException)
-        {
-            var delay = TimeSpan.FromSeconds(Math.Pow(2, i - 1));
-            Console.WriteLine($"[{name}] Intento {i}/{attempts} falló ({ex.Message}). Reintentando en {delay.TotalSeconds} s...");
-            await Task.Delay(delay);
-        }
-    }
-}

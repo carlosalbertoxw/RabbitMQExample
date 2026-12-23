@@ -7,9 +7,11 @@ namespace ReliableMessaging.Producer;
 // (PRECONDITION_FAILED): bórrala desde la interfaz web o con "docker compose down -v" y vuelve a arrancar.
 //
 //   Producer ──► exchange "orders" ──(order.created)──► cola "orders" ──► Consumer
-//                     ▲                                    │  nack / límite de entregas
-//                     │ al vencer el TTL                   ▼
-//               cola "orders.retry" ◄── reintento ──   cola "orders.dead"
+//                     ▲                                       │               │
+//                     │                 nack / límite de      ▼               │ error pasajero:
+//                     │ al vencer       entregas      cola "orders.dead"      │ publica una copia
+//                     │ el TTL                                                │
+//                     └──────────── cola "orders.retry" ◄─────────────────────┘
 internal static class Topology
 {
     public const string Exchange = "orders";
@@ -42,6 +44,11 @@ internal static class Topology
                 // Un nack sin reencolar, o superar el límite de entregas, envía el mensaje a "orders.dead".
                 ["x-dead-letter-exchange"] = string.Empty,
                 ["x-dead-letter-routing-key"] = DeadLetterQueue,
+                // Por defecto, el paso a otra cola es "como mucho una vez": el mensaje se puede perder si el broker
+                // cae justo entonces. Con at-least-once no sale de esta cola hasta que la otra confirma que lo
+                // guardó. Esta estrategia exige reject-publish.
+                ["x-dead-letter-strategy"] = "at-least-once",
+                ["x-overflow"] = "reject-publish",
                 ["x-delivery-limit"] = DeliveryLimit
             },
             cancellationToken: cancellationToken);
@@ -55,7 +62,9 @@ internal static class Topology
                 ["x-queue-type"] = "quorum",
                 ["x-message-ttl"] = (int)RetryDelay.TotalMilliseconds,
                 ["x-dead-letter-exchange"] = Exchange,
-                ["x-dead-letter-routing-key"] = RoutingKey
+                ["x-dead-letter-routing-key"] = RoutingKey,
+                ["x-dead-letter-strategy"] = "at-least-once",
+                ["x-overflow"] = "reject-publish"
             },
             cancellationToken: cancellationToken);
     }

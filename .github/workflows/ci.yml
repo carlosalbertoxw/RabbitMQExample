@@ -27,15 +27,12 @@ jobs:
       - name: Formato
         run: dotnet format RabbitMQExample.slnx --verify-no-changes
 
+      # También falla si alguna dependencia, directa o transitiva, tiene una vulnerabilidad conocida:
+      # NuGet las avisa al restaurar (NU1901 a NU1904) y -warnaserror convierte el aviso en error.
       - name: Compilar
         run: dotnet build RabbitMQExample.slnx -c Release -warnaserror
 
-      - name: Buscar dependencias con vulnerabilidades conocidas
-        run: |
-          dotnet list RabbitMQExample.slnx package --vulnerable --include-transitive | tee vulnerable.txt
-          if grep -q "has the following vulnerable packages" vulnerable.txt; then exit 1; fi
-
-      - name: Prueba de humo de los 6 ejemplos
+      - name: Prueba de humo de los 7 ejemplos
         run: bash scripts/smoke-test.sh
 
       - name: Logs de RabbitMQ

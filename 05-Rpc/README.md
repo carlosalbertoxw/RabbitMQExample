@@ -5,7 +5,7 @@ Petición y respuesta sobre RabbitMQ (*Remote Procedure Call*). El **Producer** 
 ```
 Cliente (Producer) ──► [rpc_factorize] ──► Servidor (Consumer)
       ▲                                          │
-      └──────── [amq.gen-... respuestas] ◄───────┘
+      └──────── [rpc_reply.<id>] ◄───────────────┘
          ReplyTo = cola de respuestas, CorrelationId = id de la petición
 ```
 
@@ -32,7 +32,7 @@ dotnet run --project 05-Rpc/Producer -- 360 97 1000000007 hola
 
 ## Cómo funciona
 
-1. El cliente crea una **cola de respuestas** temporal y exclusiva, y la consume.
+1. El cliente crea una **cola de respuestas** temporal y exclusiva, y la consume. Le pone un nombre propio para que siga siendo el mismo si la conexión se cae y se recupera.
 2. Cada petición lleva dos propiedades: **`ReplyTo`**, el nombre de la cola de respuestas, y **`CorrelationId`**, un id único.
 3. El servidor procesa la petición, publica la respuesta en la cola `ReplyTo` con el mismo `CorrelationId` y solo entonces hace ack de la petición.
 4. El cliente guarda las peticiones pendientes en un diccionario por `CorrelationId` y completa cada una cuando llega su respuesta. Como todas las peticiones se envían antes de esperar ninguna respuesta, el emparejamiento funciona aunque las respuestas lleguen en otro orden.
@@ -44,6 +44,8 @@ dotnet run --project 05-Rpc/Producer -- 360 97 1000000007 hola
 | El servidor nunca arrancó y la cola `rpc_factorize` no existe | La petición se publica con `mandatory: true`, así que RabbitMQ la devuelve (`BasicReturnAsync`) y el cliente falla **de inmediato** en lugar de esperar. Por eso solo el servidor declara la cola. |
 | La cola existe, pero ningún servidor la atiende | El cliente se rinde a los **10 s** (`WaitAsync(timeout)`). La petición lleva `Expiration` = 10 s, así que RabbitMQ la descarta: nadie va a usar esa respuesta. |
 | Entrada inválida | El servidor responde con un mensaje de error en lugar de lanzar una excepción; así el cliente no espera en vano. |
+| Fallo inesperado en el servidor | Un `try/catch` lo convierte en una respuesta de error. Sin él, la petición se quedaría sin respuesta y sin ack, y el servidor dejaría de recibir otras. |
+| Se cae la conexión del cliente | El cliente reconecta solo y sigue usando la misma cola de respuestas. Lo que se envíe mientras tanto falla con un aviso para volver a intentarlo. |
 | Respuesta tardía de una petición que ya expiró | El cliente la ignora: ya no está en el diccionario de pendientes. |
 | Varios servidores | Con `prefetchCount: 1`, RabbitMQ reparte las peticiones entre ellos. |
 
@@ -57,4 +59,4 @@ dotnet run --project 05-Rpc/Producer -- 360 97 1000000007 hola
 
 Acopla al cliente con la disponibilidad del servidor, igual que una llamada HTTP, así que úsalo con cuidado. Si el cliente no necesita la respuesta para continuar, publicar un evento (ejemplos 03 y 04) suele ser mejor.
 
-El [ejemplo 06](../06-ReliableMessaging/README.md) junta todo lo anterior en un flujo diseñado para no perder mensajes.
+El [ejemplo 06](../06-ReliableMessaging/README.md) junta todo lo anterior en un flujo diseñado para no perder mensajes, y el [ejemplo 07](../07-SaveWithReply/README.md) usa este mismo patrón para avisar al cliente de si sus datos se guardaron.

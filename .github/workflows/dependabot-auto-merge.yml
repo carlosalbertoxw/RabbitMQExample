@@ -1,0 +1,28 @@
+name: Merge automático de Dependabot
+
+on: pull_request
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - id: metadata
+        uses: dependabot/fetch-metadata@v3
+
+      # Solo parches y versiones menores; las mayores se revisan a mano. Si el PR agrupa varios paquetes,
+      # update-type es el del salto más grande.
+      # --auto no fusiona en el momento: GitHub espera a que pase "build-and-test", el check que exige la regla
+      # de main. Sin esa regla, el PR se fusionaría sin esperar al CI.
+      - name: Activar el merge automático
+        if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'
+        run: gh pr merge --auto --squash "$PR_URL"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

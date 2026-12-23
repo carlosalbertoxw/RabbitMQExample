@@ -51,7 +51,7 @@ Con los dos suscriptores de arriba:
 ## Detalles que vale la pena notar
 
 - Un suscriptor puede tener **varios patrones** (`dotnet run --project 04-Topics/Consumer -- "*.error" "pagos.#"`). Si un mensaje coincide con más de uno, la cola lo recibe una sola vez.
-- El Producer **valida la routing key** antes de publicar: rechaza claves vacías, con espacios, con comodines o de más de 255 bytes. RabbitMQ las aceptaría, pero una clave mal formada no coincide con ningún enlace y el mensaje se pierde sin aviso.
+- El Producer **valida la routing key** antes de publicar: rechaza claves vacías, con espacios, con comodines o de más de 255 bytes. Salvo el límite de 255 bytes, que es del protocolo, RabbitMQ las aceptaría, pero una clave mal formada no coincide con patrones como `*.error` y el mensaje se pierde sin aviso. Si la clave del argumento no es válida, el Producer termina con código de salida 1.
 - `topic` es el tipo de exchange más flexible: un binding `#` se comporta como `fanout`, y uno sin comodines se comporta como un exchange `direct`.
 
 ## Lo que todavía falta

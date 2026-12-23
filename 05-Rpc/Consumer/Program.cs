@@ -1,7 +1,6 @@
 using System.Text;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
-using RabbitMQ.Client.Exceptions;
 
 // Servidor RPC: atiende peticiones de la cola "rpc_factorize" y responde a la cola que indica cada petición.
 const string QueueName = "rpc_factorize";
@@ -18,7 +17,7 @@ var factory = new ConnectionFactory
 
 Console.WriteLine($"[Servidor] Conectando a RabbitMQ en {factory.HostName}:{factory.Port} ...");
 
-await using var connection = await ConnectWithRetryAsync(factory);
+await using var connection = await factory.CreateConnectionAsync();
 await using var channel = await connection.CreateChannelAsync();
 
 // La cola de peticiones la declara solo el servidor: si el servidor nunca arrancó, la cola no existe
@@ -34,10 +33,21 @@ consumer.ReceivedAsync += async (_, ea) =>
     var request = ea.BasicProperties;
     var input = Encoding.UTF8.GetString(ea.Body.Span).Trim();
 
-    // Una entrada inválida no es una excepción: se responde con un error para que el cliente no espere en vano.
-    var response = long.TryParse(input, out var number) && number is >= 2 and <= MaxNumber
-        ? $"{number} = {string.Join(" × ", Factorize(number))}"
-        : $"Error: \"{input}\" no es un entero entre 2 y {MaxNumber:N0}";
+    string response;
+    try
+    {
+        // Una entrada inválida no es una excepción: se responde con un error para que el cliente no espere en vano.
+        response = long.TryParse(input, out var number) && number is >= 2 and <= MaxNumber
+            ? $"{number} = {string.Join(" × ", Factorize(number))}"
+            : $"Error: \"{input}\" no es un entero entre 2 y {MaxNumber:N0}";
+    }
+    catch (Exception ex)
+    {
+        // Factorizar no debería fallar, pero un servidor RPC siempre tiene que responder. Sin este catch, la petición
+        // se quedaría sin respuesta y sin ack y, con prefetchCount: 1, este servidor no recibiría ninguna más.
+        Console.WriteLine($"[Servidor] Error inesperado: {ex}");
+        response = "Error: fallo interno del servidor";
+    }
 
     Console.WriteLine($"[Servidor] Petición {request.CorrelationId}: \"{input}\" -> \"{response}\"");
 
@@ -95,24 +105,4 @@ static List<long> Factorize(long number)
     }
 
     return factors;
-}
-
-// RabbitMQ puede tardar unos segundos en estar listo tras "docker compose up",
-// así que reintentamos con espera exponencial (1, 2, 4, 8 y 16 s) antes de rendirnos.
-// Un usuario o contraseña incorrectos no se arreglan esperando, así que ese error no se reintenta.
-static async Task<IConnection> ConnectWithRetryAsync(ConnectionFactory factory, int attempts = 6)
-{
-    for (var i = 1; ; i++)
-    {
-        try
-        {
-            return await factory.CreateConnectionAsync();
-        }
-        catch (BrokerUnreachableException ex) when (i < attempts && ex.InnerException is not AuthenticationFailureException)
-        {
-            var delay = TimeSpan.FromSeconds(Math.Pow(2, i - 1));
-            Console.WriteLine($"[Servidor] Intento {i}/{attempts} falló ({ex.Message}). Reintentando en {delay.TotalSeconds} s...");
-            await Task.Delay(delay);
-        }
-    }
 }

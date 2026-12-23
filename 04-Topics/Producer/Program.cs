@@ -1,6 +1,5 @@
 using System.Text;
 using RabbitMQ.Client;
-using RabbitMQ.Client.Exceptions;
 
 // Uso: dotnet run -- <origen.severidad> "mensaje"      p. ej.: dotnet run -- pagos.error "Cobro rechazado"
 //      dotnet run                                       modo interactivo: cada línea es "<origen.severidad> mensaje"
@@ -23,7 +22,7 @@ if (args.Length == 1)
 
 Console.WriteLine($"[Producer] Conectando a RabbitMQ en {factory.HostName}:{factory.Port} ...");
 
-await using var connection = await ConnectWithRetryAsync(factory);
+await using var connection = await factory.CreateConnectionAsync();
 await using var channel = await connection.CreateChannelAsync();
 
 // Un exchange "topic" entrega cada mensaje a las colas cuyo patrón de enlace coincide con la routing key.
@@ -34,7 +33,10 @@ Console.WriteLine("[Producer] Conectado.");
 
 if (args.Length >= 2)
 {
-    await PublishAsync(args[0], string.Join(' ', args[1..]));
+    if (!await PublishAsync(args[0], string.Join(' ', args[1..])))
+    {
+        return 1;
+    }
 }
 else
 {
@@ -64,18 +66,20 @@ else
 Console.WriteLine("[Producer] Fin.");
 return 0;
 
-async Task PublishAsync(string routingKey, string message)
+// Devuelve false si la routing key no es válida y no se publicó nada.
+async Task<bool> PublishAsync(string routingKey, string message)
 {
     // Validamos antes de publicar: RabbitMQ acepta casi cualquier cadena, pero una clave mal formada
-    // simplemente no coincide con ningún enlace y el mensaje se pierde sin aviso.
+    // no coincide con los patrones que esperan <origen>.<severidad> y el mensaje se pierde sin aviso.
     if (!IsValidRoutingKey(routingKey, out var error))
     {
         Console.WriteLine($"[Producer] Routing key \"{routingKey}\" no válida: {error}");
-        return;
+        return false;
     }
 
     await channel.BasicPublishAsync(exchange: ExchangeName, routingKey: routingKey, body: Encoding.UTF8.GetBytes(message));
     Console.WriteLine($"[Producer] Publicado [{routingKey}]: \"{message}\"");
+    return true;
 }
 
 static bool IsValidRoutingKey(string key, out string error)
@@ -101,25 +105,5 @@ static async Task<string?> ReadLineAsync(CancellationToken cancellationToken)
     catch (OperationCanceledException)
     {
         return null;
-    }
-}
-
-// RabbitMQ puede tardar unos segundos en estar listo tras "docker compose up",
-// así que reintentamos con espera exponencial (1, 2, 4, 8 y 16 s) antes de rendirnos.
-// Un usuario o contraseña incorrectos no se arreglan esperando, así que ese error no se reintenta.
-static async Task<IConnection> ConnectWithRetryAsync(ConnectionFactory factory, int attempts = 6)
-{
-    for (var i = 1; ; i++)
-    {
-        try
-        {
-            return await factory.CreateConnectionAsync();
-        }
-        catch (BrokerUnreachableException ex) when (i < attempts && ex.InnerException is not AuthenticationFailureException)
-        {
-            var delay = TimeSpan.FromSeconds(Math.Pow(2, i - 1));
-            Console.WriteLine($"[Producer] Intento {i}/{attempts} falló ({ex.Message}). Reintentando en {delay.TotalSeconds} s...");
-            await Task.Delay(delay);
-        }
     }
 }

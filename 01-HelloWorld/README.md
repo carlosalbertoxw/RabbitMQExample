@@ -34,7 +34,7 @@ El orden de arranque no importa: si el Producer envía mensajes sin ningún Cons
 
 ## Cómo funciona
 
-1. Ambos programas crean una conexión AMQP con `ConnectionFactory` (paquete NuGet [`RabbitMQ.Client`](https://www.nuget.org/packages/RabbitMQ.Client) 7.x, API asíncrona). Si RabbitMQ todavía está arrancando, reintentan con espera exponencial (1, 2, 4, 8 y 16 s); si el usuario o la contraseña son incorrectos, fallan de inmediato porque esperar no lo arregla.
+1. Ambos programas crean una conexión AMQP con `ConnectionFactory` (paquete NuGet [`RabbitMQ.Client`](https://www.nuget.org/packages/RabbitMQ.Client) 7.x, API asíncrona). Si RabbitMQ no está listo, fallan de inmediato: por eso el compose se levanta con `--wait`. Los ejemplos 06 y 07 sí reintentan la conexión.
 2. Ambos declaran la cola `hello` con `QueueDeclareAsync`. Declarar es idempotente, así que no importa cuál arranca primero. Es `durable: true` porque RabbitMQ 4.x ya no permite por defecto colas transitorias que no sean exclusivas.
 3. El **Producer** publica con `BasicPublishAsync` en el *exchange* por defecto (`""`), que entrega el mensaje a la cola cuyo nombre coincide con la *routing key*.
 4. El **Consumer** registra un `AsyncEventingBasicConsumer` con `autoAck: true`, y con Ctrl+C cierra la conexión limpiamente.

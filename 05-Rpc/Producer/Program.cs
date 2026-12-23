@@ -19,14 +19,16 @@ var factory = new ConnectionFactory
 
 Console.WriteLine($"[Cliente] Conectando a RabbitMQ en {factory.HostName}:{factory.Port} ...");
 
-await using var connection = await ConnectWithRetryAsync(factory);
+await using var connection = await factory.CreateConnectionAsync();
 await using var channel = await connection.CreateChannelAsync();
 
 // Peticiones enviadas que todavía esperan respuesta, indexadas por su CorrelationId.
 var pending = new ConcurrentDictionary<string, TaskCompletionSource<string>>();
 
-// Cola de respuestas: temporal, exclusiva de este cliente y con nombre generado por el broker.
-var replyQueue = (await channel.QueueDeclareAsync()).QueueName;
+// Cola de respuestas: temporal y exclusiva de este cliente. El nombre lo elegimos nosotros: uno generado por
+// el broker cambiaría al reconectar, y el servidor seguiría respondiendo a la cola anterior, que ya no existe.
+var replyQueue = $"rpc_reply.{Guid.NewGuid():N}";
+await channel.QueueDeclareAsync(queue: replyQueue, durable: false, exclusive: true, autoDelete: true);
 
 var replyConsumer = new AsyncEventingBasicConsumer(channel);
 replyConsumer.ReceivedAsync += (_, ea) =>
@@ -106,12 +108,21 @@ async Task<Task<string>> SendRequestAsync(string input)
         Expiration = ((long)timeout.TotalMilliseconds).ToString()
     };
 
-    await channel.BasicPublishAsync(
-        exchange: string.Empty,
-        routingKey: RequestQueue,
-        mandatory: true,
-        basicProperties: properties,
-        body: Encoding.UTF8.GetBytes(input));
+    try
+    {
+        await channel.BasicPublishAsync(
+            exchange: string.Empty,
+            routingKey: RequestQueue,
+            mandatory: true,
+            basicProperties: properties,
+            body: Encoding.UTF8.GetBytes(input));
+    }
+    catch (AlreadyClosedException)
+    {
+        // El cliente de RabbitMQ reconecta solo (lo intenta cada 5 s); mientras tanto no se puede publicar.
+        call.TrySetException(new InvalidOperationException(
+            "se perdió la conexión con RabbitMQ. Vuelve a intentarlo en unos segundos"));
+    }
 
     return WaitForReplyAsync(correlationId, call.Task);
 }
@@ -154,25 +165,5 @@ static async Task<string?> ReadLineAsync(CancellationToken cancellationToken)
     catch (OperationCanceledException)
     {
         return null;
-    }
-}
-
-// RabbitMQ puede tardar unos segundos en estar listo tras "docker compose up",
-// así que reintentamos con espera exponencial (1, 2, 4, 8 y 16 s) antes de rendirnos.
-// Un usuario o contraseña incorrectos no se arreglan esperando, así que ese error no se reintenta.
-static async Task<IConnection> ConnectWithRetryAsync(ConnectionFactory factory, int attempts = 6)
-{
-    for (var i = 1; ; i++)
-    {
-        try
-        {
-            return await factory.CreateConnectionAsync();
-        }
-        catch (BrokerUnreachableException ex) when (i < attempts && ex.InnerException is not AuthenticationFailureException)
-        {
-            var delay = TimeSpan.FromSeconds(Math.Pow(2, i - 1));
-            Console.WriteLine($"[Cliente] Intento {i}/{attempts} falló ({ex.Message}). Reintentando en {delay.TotalSeconds} s...");
-            await Task.Delay(delay);
-        }
     }
 }
